@@ -280,11 +280,28 @@ static inline void txfm_quant_rdcost(
                                 dst_stride, eob, 0);
 }
 
+#if CONFIG_PYRAMID_ME
+static inline SEARCH_METHODS get_next_fast_search_method(
+    SEARCH_METHODS search_method) {
+  switch (search_method) {
+    case NSTEP: return NSTEP_8PT;
+    case NSTEP_8PT: return DIAMOND;
+    case DIAMOND: return CLAMPED_DIAMOND;
+    case CLAMPED_DIAMOND: return FAST_BIGDIA;
+    case FAST_BIGDIA: return FAST_DIAMOND;
+    default: return VFAST_DIAMOND;
+  }
+}
+#endif  // CONFIG_PYRAMID_ME
+
 static uint32_t motion_estimation(AV1_COMP *cpi, MACROBLOCK *x,
                                   uint8_t *cur_frame_buf,
                                   uint8_t *ref_frame_buf, int stride,
                                   int ref_stride, int width, int ref_width,
                                   BLOCK_SIZE bsize, MV center_mv,
+#if CONFIG_PYRAMID_ME
+                                  bool use_fast_search,
+#endif
                                   int_mv *best_mv) {
   AV1_COMMON *cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -314,10 +331,16 @@ static uint32_t motion_estimation(AV1_COMP *cpi, MACROBLOCK *x,
     search_site_cfg = cpi->mv_search_params.search_site_cfg[SS_CFG_LOOKAHEAD];
   assert(search_site_cfg->stride == ref_stride);
 
+#if CONFIG_PYRAMID_ME
+  const SEARCH_METHODS search_method =
+      use_fast_search ? get_next_fast_search_method(tpl_sf->search_method)
+                      : tpl_sf->search_method;
+#else
+  const SEARCH_METHODS search_method = tpl_sf->search_method;
+#endif
   FULLPEL_MOTION_SEARCH_PARAMS full_ms_params;
   av1_make_default_fullpel_ms_params(&full_ms_params, cpi, x, bsize, &center_mv,
-                                     start_mv, search_site_cfg,
-                                     tpl_sf->search_method,
+                                     start_mv, search_site_cfg, search_method,
                                      /*fine_search_interval=*/0);
 
   bestsme = av1_full_pixel_search(start_mv, &full_ms_params, step_param,
@@ -350,6 +373,9 @@ static uint32_t motion_estimation(AV1_COMP *cpi, MACROBLOCK *x,
 typedef struct {
   int_mv mv;
   int sad;
+#if CONFIG_PYRAMID_ME
+  bool use_fast_search;
+#endif
 } center_mv_t;
 
 static int compare_sad(const void *a, const void *b) {
@@ -766,11 +792,18 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
 
     int_mv best_rfidx_mv = { 0 };
     uint32_t bestsme = UINT32_MAX;
-
+#if CONFIG_PYRAMID_ME
+    center_mv_t center_mvs[5] = { { { 0 }, INT_MAX, false },
+                                  { { 0 }, INT_MAX, false },
+                                  { { 0 }, INT_MAX, false },
+                                  { { 0 }, INT_MAX, false },
+                                  { { 0 }, INT_MAX, false } };
+#else
     center_mv_t center_mvs[4] = { { { 0 }, INT_MAX },
                                   { { 0 }, INT_MAX },
                                   { { 0 }, INT_MAX },
                                   { { 0 }, INT_MAX } };
+#endif  // CONFIG_PYRAMID_ME
     int refmv_count = 1;
     int idx;
 
@@ -804,6 +837,40 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
         ++refmv_count;
       }
     }
+
+#if CONFIG_PYRAMID_ME
+    // The PME stats are not available when pyramid ME did not run, e.g. with
+    // resize or superres enabled.
+    const bool pme_stats_ready = cpi->ppi->pme_data.pme_stats_ready;
+    bool is_pmv_valid = false;
+    if (0 && pme_stats_ready) {
+      int cost = 0;
+      int_mv pmv =
+          av1_get_pme_mv(&cpi->ppi->pme_data, cm, &cost, tpl_data->frame_idx,
+                         rf_idx, mi_row, mi_col, bsize);
+      is_pmv_valid = pmv.as_int != INVALID_MV;
+      (void)cost;
+      if (is_pmv_valid) {
+        int_mv candidate_mv = { .as_mv = get_mv_from_fullmv(&pmv.as_fullmv) };
+        if (!is_alike_mv(candidate_mv, center_mvs, refmv_count,
+                         tpl_sf->skip_alike_starting_mv)) {
+          center_mvs[refmv_count].mv.as_int = candidate_mv.as_int;
+          center_mvs[refmv_count].use_fast_search = true;
+          ++refmv_count;
+        } else {
+          // If the PMV is alike to an existing MV, set use_fast_search for that
+          // MV.
+          for (idx = 0; idx < refmv_count; ++idx) {
+            if (is_alike_mv(candidate_mv, &center_mvs[idx], 1,
+                            tpl_sf->skip_alike_starting_mv)) {
+              center_mvs[idx].use_fast_search = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+#endif  // CONFIG_PYRAMID_ME
 
 #if CONFIG_THREE_PASS
     if (cpi->third_pass_ctx &&
@@ -839,7 +906,12 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
       // Rank center_mv using sad.
       qsort(center_mvs, refmv_count, sizeof(center_mvs[0]), compare_sad);
 
+#if CONFIG_PYRAMID_ME
+      refmv_count =
+          AOMMIN(5 - tpl_sf->prune_starting_mv - !is_pmv_valid, refmv_count);
+#else
       refmv_count = AOMMIN(4 - tpl_sf->prune_starting_mv, refmv_count);
+#endif
       // Further reduce number of refmv based on sad difference.
       if (refmv_count > 1) {
         int last_sad = center_mvs[refmv_count - 1].sad;
@@ -853,7 +925,11 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
       int_mv this_mv;
       uint32_t thissme = motion_estimation(
           cpi, x, src_mb_buffer, ref_mb, src_stride, ref_stride, src_width,
-          ref_width, bsize, center_mvs[idx].mv.as_mv, &this_mv);
+          ref_width, bsize, center_mvs[idx].mv.as_mv,
+#if CONFIG_PYRAMID_ME
+          center_mvs[idx].use_fast_search,
+#endif
+          &this_mv);
 
 #if CONFIG_AV1_HIGHBITDEPTH
       if (xd->bd > 8 && cpi->oxcf.algo_cfg.sharpness == 3) {

@@ -281,6 +281,11 @@ void av1_free_pme_buffers(PmeParams *pme_data);
 // encoded.
 void av1_compute_prev_gop_arf_pyramid(struct AV1_COMP *cpi);
 
+// Gets motion vector and cost of pyramid motion search for the given block size
+// and reference frame.
+int_mv av1_get_pme_mv(const PmeParams *const pme_data,
+                      const AV1_COMMON *const cm, int *cost, int frame_idx,
+                      int rf_idx, int mi_row, int mi_col, BLOCK_SIZE bsize);
 /*!\endcond */
 
 /*!\brief Performs pyramid motion estimation for the frames of a sub-GOP.

@@ -4005,6 +4005,9 @@ void av1_get_second_pass_params(AV1_COMP *cpi,
     if (cpi->gf_frame_index == 0) {
       av1_tf_info_reset(&cpi->ppi->tf_info);
       av1_tf_info_filtering(&cpi->ppi->tf_info, cpi, gf_group);
+#if CONFIG_PYRAMID_ME
+      av1_init_pme_stats(&cpi->ppi->pme_data);
+#endif
     }
     return;
   }
@@ -4099,6 +4102,9 @@ void av1_get_second_pass_params(AV1_COMP *cpi,
   // Define a new GF/ARF group. (Should always enter here for key frames).
   if (cpi->gf_frame_index == gf_group->size) {
     av1_tf_info_reset(&cpi->ppi->tf_info);
+#if CONFIG_PYRAMID_ME
+    av1_init_pme_stats(&cpi->ppi->pme_data);
+#endif
 #if CONFIG_BITRATE_ACCURACY && !CONFIG_THREE_PASS
     vbr_rc_reset_gop_data(&cpi->vbr_rc_info);
 #endif  // CONFIG_BITRATE_ACCURACY

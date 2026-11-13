@@ -210,6 +210,96 @@ void av1_free_pme_buffers(PmeParams *pme_data) {
   pme_data->alloc_height = 0;
 }
 
+// Convert mi co-ordinates to block index in Z-scan order.
+static AOM_FORCE_INLINE int get_pme_blk_idx(int mi_row, int mi_col,
+                                            BLOCK_SIZE bsize) {
+  assert(block_size_wide[bsize] == block_size_high[bsize]);
+  int blk_idx;
+  assert(bsize == BLOCK_64X64 || bsize == BLOCK_32X32 || bsize == BLOCK_16X16 ||
+         bsize == BLOCK_8X8);
+
+  if (bsize == BLOCK_64X64) return 0;
+
+  const int col32 = (mi_col & 15) >> 3;
+  const int row32 = (mi_row & 15) >> 3;
+  // Calculate 32x32 block index in SB 64x64.
+  if (bsize == BLOCK_32X32) {
+    blk_idx = row32 * 2 + col32;
+    assert(blk_idx < 4);
+    return blk_idx;
+  }
+
+  const int col16 = (mi_col & 7) >> 2;
+  const int row16 = (mi_row & 7) >> 2;
+  // Calculate 16x16 block index in SB 64x64.
+  if (bsize == BLOCK_16X16) {
+    blk_idx = (row32 << 3) + (col32 << 2) + (row16 << 1) + col16;
+    assert(blk_idx < 16);
+    return blk_idx;
+  }
+
+  const int col8 = (mi_col & 3) >> 1;
+  const int row8 = (mi_row & 3) >> 1;
+  assert(bsize == BLOCK_8X8);
+  // Calculate 8x8 block index in SB 64x64.
+  blk_idx = (row32 << 5) + (col32 << 4) + (row16 << 3) + (col16 << 2) +
+            (row8 << 1) + col8;
+  assert(blk_idx < 64);
+  return blk_idx;
+}
+
+// Get Pyramid ME SB stats for the given frame index, SB coordinates and
+// reference frame index.
+static AOM_FORCE_INLINE const PmeSbStats *get_pme_sb_stats(
+    const PmeParams *const pme_data, const AV1_COMMON *const cm, int frame_idx,
+    int rf_idx, int mi_row, int mi_col) {
+  const int sb_col = mi_col / MI_SIZE_64X64;
+  const int sb_row = mi_row / MI_SIZE_64X64;
+  const int sb_cols =
+      (cm->mi_params.mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+  const int sb_rows =
+      (cm->mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+  const int sb_idx = sb_row * sb_cols + sb_col;
+
+  (void)sb_rows;
+  assert(sb_idx < sb_cols * sb_rows);
+
+  PmeSbStats(*const pme_sb_stats)[INTER_REFS_PER_FRAME] =
+      &pme_data->frame_stats_ptr[frame_idx].stats[sb_idx];
+  return &(*pme_sb_stats)[rf_idx];
+}
+
+int_mv av1_get_pme_mv(const PmeParams *const pme_data,
+                      const AV1_COMMON *const cm, int *cost, int frame_idx,
+                      int rf_idx, int mi_row, int mi_col, BLOCK_SIZE bsize) {
+  const PmeSbStats *const this_sb_stats =
+      get_pme_sb_stats(pme_data, cm, frame_idx, rf_idx, mi_row, mi_col);
+  int_mv invalid_mv;
+  MARK_MV_INVALID(&invalid_mv);
+  *cost = INT_MAX;
+
+  if (this_sb_stats->prune_ref) return invalid_mv;
+
+  assert(block_size_wide[bsize] == block_size_high[bsize]);
+  if (bsize == BLOCK_64X64) {
+    *cost = this_sb_stats->post_pme_stats_b64.cost;
+    return this_sb_stats->post_pme_stats_b64.mv;
+  } else if (bsize == BLOCK_32X32) {
+    const int blk_idx = get_pme_blk_idx(mi_row, mi_col, BLOCK_32X32);
+    *cost = this_sb_stats->post_pme_stats_b32[blk_idx].cost;
+    return this_sb_stats->post_pme_stats_b32[blk_idx].mv;
+  } else if (bsize == BLOCK_16X16) {
+    const int blk_idx = get_pme_blk_idx(mi_row, mi_col, BLOCK_16X16);
+    *cost = this_sb_stats->post_pme_stats_b16[blk_idx].cost;
+    return this_sb_stats->post_pme_stats_b16[blk_idx].mv;
+  } else if (bsize == BLOCK_8X8) {
+    const int blk_idx = get_pme_blk_idx(mi_row, mi_col, BLOCK_8X8);
+    *cost = this_sb_stats->post_pme_stats_b8[blk_idx].cost;
+    return this_sb_stats->post_pme_stats_b8[blk_idx].mv;
+  }
+  return invalid_mv;
+}
+
 // Returns true if the pyramid is allocated for the size of 'frame'.
 static inline bool is_pme_pyr_allocated_for_frame(
     const ImagePyramid *pyr, const YV12_BUFFER_CONFIG *frame) {
