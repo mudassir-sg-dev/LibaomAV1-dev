@@ -286,6 +286,17 @@ void av1_compute_prev_gop_arf_pyramid(struct AV1_COMP *cpi);
 int_mv av1_get_pme_mv(const PmeParams *const pme_data,
                       const AV1_COMMON *const cm, int *cost, int frame_idx,
                       int rf_idx, int mi_row, int mi_col, BLOCK_SIZE bsize);
+
+// Returns true if the pyramid motion estimation of the frame pruned the
+// reference frame rf_idx + LAST_FRAME for the block of size 'bsize' at (mi_row,
+// mi_col). It prunes the reference frames for 64x64 blocks (by the zero MV SAD,
+// by the pre pyramid ME, or by the SAD of the pyramid ME before the post
+// pyramid ME), so the reference frame is pruned for the block if it is pruned
+// for all the 64x64 blocks the block covers.
+bool av1_is_ref_pruned_by_pme(const PmeParams *const pme_data,
+                              const AV1_COMMON *const cm, int frame_idx,
+                              int rf_idx, int mi_row, int mi_col,
+                              BLOCK_SIZE bsize);
 /*!\endcond */
 
 /*!\brief Performs pyramid motion estimation for the frames of a sub-GOP.

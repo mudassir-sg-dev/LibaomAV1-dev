@@ -370,6 +370,52 @@ static uint32_t motion_estimation(AV1_COMP *cpi, MACROBLOCK *x,
   return bestsme;
 }
 
+#if CONFIG_PYRAMID_ME
+// Returns the full pel MV 'fullmv', which is within x->mv_limits, refined to
+// sub pel precision as by motion_estimation(), without the full pel motion
+// search. 'fullmv' is the start and the reference MV of the sub pel search. It
+// is returned unrefined when it is not within the sub pel search range.
+static MV subpel_motion_estimation(AV1_COMP *cpi, MACROBLOCK *x,
+                                   uint8_t *cur_frame_buf,
+                                   uint8_t *ref_frame_buf, int stride,
+                                   int ref_stride, int width, int ref_width,
+                                   BLOCK_SIZE bsize, FULLPEL_MV fullmv) {
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const TPL_SPEED_FEATURES *const tpl_sf = &cpi->sf.tpl_sf;
+  const MV start_mv = get_mv_from_fullmv(&fullmv);
+  if (tpl_sf->subpel_force_stop == FULL_PEL) return start_mv;
+
+  // Setup frame pointers
+  x->plane[0].src.buf = cur_frame_buf;
+  x->plane[0].src.stride = stride;
+  x->plane[0].src.width = width;
+  xd->plane[0].pre[0].buf = ref_frame_buf;
+  xd->plane[0].pre[0].stride = ref_stride;
+  xd->plane[0].pre[0].width = ref_width;
+
+  // Without the full pel motion search, there is no cost list, and the error
+  // at the start MV is computed by the sub pel search.
+  SUBPEL_MOTION_SEARCH_PARAMS ms_params;
+  av1_make_default_subpel_ms_params(&ms_params, cpi, x, bsize, &start_mv,
+                                    /*cost_list=*/NULL);
+  ms_params.forced_stop = tpl_sf->subpel_force_stop;
+  ms_params.var_params.subpel_search_type = USE_2_TAPS;
+  ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE;
+  // The sub pel search range may be smaller than x->mv_limits, e.g. with
+  // sharpness 3. The full pel MV is then not refined.
+  if (!av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv))
+    return start_mv;
+  MV best_mv;
+  int distortion;
+  unsigned int sse;
+  cpi->mv_search_params.find_fractional_mv_step(
+      xd, cm, &ms_params, start_mv, /*start_mv_stats=*/NULL, &best_mv,
+      &distortion, &sse, NULL);
+  return best_mv;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 typedef struct {
   int_mv mv;
   int sad;
@@ -577,6 +623,60 @@ static inline int32_t get_inter_cost(const AV1_COMP *cpi, MACROBLOCKD *xd,
   return inter_cost;
 }
 
+#if CONFIG_PYRAMID_ME
+// Returns the reference frames (bit i for tpl_data->ref_frame[i]) whose motion
+// search is pruned for the block of size 'bsize' at (mi_row, mi_col) of the
+// frame being processed, using the pyramid motion estimation (PME) of the
+// sub-GOP: those whose PME cost for the block is larger than 1.05 times the
+// best PME cost of the block. The PME cost is the SAD of the best MV of the
+// post pyramid ME, as pme_sf.enable_mv_cost is not set. The full pel PME MV of
+// each reference frame is stored in 'pme_mv', INVALID_MV when it is not
+// available. The reference frames not searched by tpl, the ones without a PME
+// cost (not searched, or pruned by the PME), and the nearest past and future
+// reference frames are not pruned.
+static int get_tpl_pme_pruned_refs(const AV1_COMP *cpi,
+                                   const TplParams *tpl_data, int mi_row,
+                                   int mi_col, BLOCK_SIZE bsize,
+                                   int_mv pme_mv[INTER_REFS_PER_FRAME]) {
+  for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx)
+    pme_mv[rf_idx].as_int = INVALID_MV;
+  if (!cpi->sf.tpl_sf.prune_ref_using_pme) return 0;
+  const PmeParams *const pme_data = &cpi->ppi->pme_data;
+  if (!pme_data->pme_stats_ready) return 0;
+  if (tpl_data->frame_idx >= pme_data->num_frames) return 0;
+  // The PME stats are available for the square blocks from 8x8 to 64x64.
+  if (bsize != BLOCK_8X8 && bsize != BLOCK_16X16 && bsize != BLOCK_32X32 &&
+      bsize != BLOCK_64X64)
+    return 0;
+
+  // As for the other users of the PME stats in tpl, the frame is identified by
+  // its index in tpl, and the reference frames by slot.
+  int cost[INTER_REFS_PER_FRAME];
+  int best_cost = INT_MAX;
+  for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
+    cost[rf_idx] = INT_MAX;
+    if (tpl_data->ref_frame[rf_idx] == NULL ||
+        tpl_data->src_ref_frame[rf_idx] == NULL)
+      continue;
+    pme_mv[rf_idx] =
+        av1_get_pme_mv(pme_data, &cpi->common, &cost[rf_idx],
+                       tpl_data->frame_idx, rf_idx, mi_row, mi_col, bsize);
+    best_cost = AOMMIN(best_cost, cost[rf_idx]);
+  }
+  if (best_cost == INT_MAX) return 0;
+
+  int pruned_refs = 0;
+  for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
+    if ((tpl_data->pme_nearest_refs >> rf_idx) & 1) continue;
+    if (cost[rf_idx] == INT_MAX) continue;
+    assert(pme_mv[rf_idx].as_int != INVALID_MV);
+    if ((int64_t)cost[rf_idx] * 100 > (int64_t)best_cost * 105)
+      pruned_refs |= 1 << rf_idx;
+  }
+  return pruned_refs;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
                                    TplBuffers *tpl_tmp_buffers, MACROBLOCK *x,
                                    int mi_row, int mi_col, BLOCK_SIZE bsize,
@@ -775,6 +875,14 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
   best_mv[0].as_int = INVALID_MV;
   best_mv[1].as_int = INVALID_MV;
 
+#if CONFIG_PYRAMID_ME
+  // The reference frames whose motion search is pruned for the block using the
+  // pyramid motion estimation, and the PME MVs.
+  int_mv pme_mv[INTER_REFS_PER_FRAME];
+  const int pme_pruned_refs =
+      get_tpl_pme_pruned_refs(cpi, tpl_data, mi_row, mi_col, bsize, pme_mv);
+#endif  // CONFIG_PYRAMID_ME
+
   for (rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
     single_mv[rf_idx].as_int = INVALID_MV;
     if (tpl_data->ref_frame[rf_idx] == NULL ||
@@ -789,6 +897,55 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
     uint8_t *ref_mb = ref_frame_ptr->y_buffer + ref_mb_offset;
     const int ref_stride = ref_frame_ptr->y_stride;
     const int ref_width = ref_frame_ptr->y_width;
+
+#if CONFIG_PYRAMID_ME
+    // The motion search of a reference frame pruned using the pyramid motion
+    // estimation is skipped. Its MV in the tpl stats is set to INVALID_MV (so
+    // that it is not used as a starting MV by the neighbouring blocks), its
+    // inter cost stays as reset (zero), and it is not a candidate for the best
+    // reference frame of the block.
+    if (pme_mv[rf_idx].as_int == INVALID_MV) {
+      // FULLPEL_MV pme_fullmv = pme_mv[rf_idx].as_fullmv;
+      // clamp_fullmv(&pme_fullmv, &x->mv_limits);
+      // int_mv this_mv = { .as_mv = get_mv_from_fullmv(&pme_fullmv) };
+      // tpl_stats->mv[rf_idx] = this_mv;
+      // single_mv[rf_idx] = this_mv;
+      // inter_cost = get_inter_cost(
+      //     cpi, xd, src_mb_buffer, src_stride, tpl_tmp_buffers, bsize,
+      //     tx_size, mi_row, mi_col, rf_idx, &this_mv.as_mv,
+      //     tpl_frame->use_pred_sad);
+      // tpl_stats->pred_error[rf_idx] = AOMMAX(1, inter_cost);
+      tpl_stats->mv[rf_idx].as_int = INVALID_MV;
+      continue;
+    }
+    // } else if (pme_mv[rf_idx].as_int != INVALID_MV) {
+    //   // The full pel motion search of a reference frame which is not pruned is
+    //   // skipped when its PME MV is available: the full pel PME MV is refined
+    //   // by the sub pel motion search, and used for the tpl stats and for the
+    //   // best reference frame of the block, as the MV of the motion search
+    //   // below.
+    //   FULLPEL_MV pme_fullmv = pme_mv[rf_idx].as_fullmv;
+    //   clamp_fullmv(&pme_fullmv, &x->mv_limits);
+    //   int_mv this_mv;
+    //   this_mv.as_mv = subpel_motion_estimation(
+    //       cpi, x, src_mb_buffer, ref_mb, src_stride, ref_stride, src_width,
+    //       ref_width, bsize, pme_fullmv);
+    //   tpl_stats->mv[rf_idx] = this_mv;
+    //   single_mv[rf_idx] = this_mv;
+    //   inter_cost = get_inter_cost(
+    //       cpi, xd, src_mb_buffer, src_stride, tpl_tmp_buffers, bsize, tx_size,
+    //       mi_row, mi_col, rf_idx, &this_mv.as_mv, tpl_frame->use_pred_sad);
+    //   tpl_stats->pred_error[rf_idx] = AOMMAX(1, inter_cost);
+    //   if (inter_cost < best_inter_cost &&
+    //       (tpl_data->prev_gop_arf_disp_order < 0 ||
+    //        tpl_data->src_ref_frame[rf_idx] != tpl_data->ref_frame[rf_idx])) {
+    //     best_rf_idx = rf_idx;
+    //     best_inter_cost = inter_cost;
+    //     best_mv[0].as_int = this_mv.as_int;
+    //   }
+    //   continue;
+    // }
+#endif  // CONFIG_PYRAMID_ME
 
     int_mv best_rfidx_mv = { 0 };
     uint32_t bestsme = UINT32_MAX;
@@ -810,7 +967,8 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
     if (xd->up_available) {
       TplDepStats *ref_tpl_stats = &tpl_frame->tpl_stats_ptr[av1_tpl_ptr_pos(
           mi_row - mi_height, mi_col, tpl_frame->stride, block_mis_log2)];
-      if (!is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
+      if (ref_tpl_stats->mv[rf_idx].as_int != INVALID_MV &&
+          !is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
                        tpl_sf->skip_alike_starting_mv)) {
         center_mvs[refmv_count].mv.as_int = ref_tpl_stats->mv[rf_idx].as_int;
         ++refmv_count;
@@ -820,7 +978,8 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
     if (xd->left_available) {
       TplDepStats *ref_tpl_stats = &tpl_frame->tpl_stats_ptr[av1_tpl_ptr_pos(
           mi_row, mi_col - mi_width, tpl_frame->stride, block_mis_log2)];
-      if (!is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
+      if (ref_tpl_stats->mv[rf_idx].as_int != INVALID_MV &&
+          !is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
                        tpl_sf->skip_alike_starting_mv)) {
         center_mvs[refmv_count].mv.as_int = ref_tpl_stats->mv[rf_idx].as_int;
         ++refmv_count;
@@ -831,7 +990,8 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
       TplDepStats *ref_tpl_stats = &tpl_frame->tpl_stats_ptr[av1_tpl_ptr_pos(
           mi_row - mi_height, mi_col + mi_width, tpl_frame->stride,
           block_mis_log2)];
-      if (!is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
+      if (ref_tpl_stats->mv[rf_idx].as_int != INVALID_MV &&
+          !is_alike_mv(ref_tpl_stats->mv[rf_idx], center_mvs, refmv_count,
                        tpl_sf->skip_alike_starting_mv)) {
         center_mvs[refmv_count].mv.as_int = ref_tpl_stats->mv[rf_idx].as_int;
         ++refmv_count;
@@ -1043,6 +1203,13 @@ static inline void mode_estimation(AV1_COMP *cpi, TplTxfmStats *tpl_txfm_stats,
         tpl_data->src_ref_frame[rf_idx1] == NULL) {
       continue;
     }
+#if 0
+    // The compound search is skipped for the reference frames pruned using the
+    // pyramid motion estimation.
+    if (((pme_pruned_refs >> rf_idx0) & 1) ||
+        ((pme_pruned_refs >> rf_idx1) & 1))
+      continue;
+#endif  // CONFIG_PYRAMID_ME
 
     const YV12_BUFFER_CONFIG *ref_frame_ptr[2] = {
       tpl_data->src_ref_frame[rf_idx0],
@@ -1519,6 +1686,33 @@ static inline void init_mc_flow_dispenser(AV1_COMP *cpi, int frame_idx,
       }
     }
   }
+
+#if CONFIG_PYRAMID_ME
+  // The nearest past and future reference frames searched by tpl, which are not
+  // pruned using the pyramid motion estimation (see get_tpl_pme_pruned_refs()).
+  tpl_data->pme_nearest_refs = 0;
+  int nearest_past_idx = -1, nearest_future_idx = -1;
+  int min_past_dist = INT_MAX, min_future_dist = INT_MAX;
+  for (idx = 0; idx < INTER_REFS_PER_FRAME; ++idx) {
+    if (tpl_data->ref_frame[idx] == NULL ||
+        tpl_data->src_ref_frame[idx] == NULL)
+      continue;
+    const int dist = (int)ref_frame_display_indices[idx] -
+                     (int)tpl_frame->frame_display_index;
+    if (dist < 0 && -dist < min_past_dist) {
+      nearest_past_idx = idx;
+      min_past_dist = -dist;
+    }
+    if (dist > 0 && dist < min_future_dist) {
+      nearest_future_idx = idx;
+      min_future_dist = dist;
+    }
+  }
+  if (nearest_past_idx >= 0)
+    tpl_data->pme_nearest_refs |= 1 << nearest_past_idx;
+  if (nearest_future_idx >= 0)
+    tpl_data->pme_nearest_refs |= 1 << nearest_future_idx;
+#endif  // CONFIG_PYRAMID_ME
 
   // Make a temporary mbmi for tpl model
   MB_MODE_INFO mbmi;

@@ -4233,6 +4233,53 @@ static inline void default_skip_mask(mode_skip_mask_t *mask, REF_SET ref_set) {
   }
 }
 
+#if CONFIG_PYRAMID_ME
+// Returns the reference frames (bit i for i + LAST_FRAME) whose single
+// reference NEWMV mode is pruned for the block of size 'bsize' at (mi_row,
+// mi_col), square or rectangular: those pruned for the block by the pyramid
+// motion estimation (PME) of the sub-GOP, see av1_is_ref_pruned_by_pme(),
+// except the nearest past and future reference frames, which are never pruned.
+// The PME prunes a reference frame for a 64x64 block, i.e., for all the square
+// blocks in it, so a reference frame is pruned for a rectangular block if it is
+// pruned for all the square blocks making it up. None is pruned when the frame
+// has no PME stats.
+static int get_pme_pruned_refs(const AV1_COMP *cpi, int mi_row, int mi_col,
+                               BLOCK_SIZE bsize) {
+  const AV1_COMMON *const cm = &cpi->common;
+  const PmeParams *const pme_data = &cpi->ppi->pme_data;
+  if (!pme_data->pme_stats_ready) return 0;
+  // The PME stats are not computed for the intra only frames and the overlays
+  // (see skip_frame_for_pme()).
+  if (frame_is_intra_only(cm)) return 0;
+  // As for the tpl stats, the frame is identified by its index in the gf group,
+  // and the reference frames by slot.
+  const int frame_idx = cpi->gf_frame_index;
+  if (frame_idx >= pme_data->num_frames) return 0;
+  const FRAME_UPDATE_TYPE update_type =
+      get_frame_update_type(&cpi->ppi->gf_group, frame_idx);
+  if (update_type == OVERLAY_UPDATE || update_type == INTNL_OVERLAY_UPDATE)
+    return 0;
+  // The PME stats are computed for the frame size of the PME buffers.
+  if (cm->width != pme_data->alloc_width ||
+      cm->height != pme_data->alloc_height)
+    return 0;
+
+  const RefFrameDistanceInfo *const ref_frame_dist_info =
+      &cpi->ref_frame_dist_info;
+  int pruned_refs = 0;
+  for (int ref_idx = 0; ref_idx < INTER_REFS_PER_FRAME; ++ref_idx) {
+    const MV_REFERENCE_FRAME ref_frame = ref_idx + LAST_FRAME;
+    // if (ref_frame == ref_frame_dist_info->nearest_past_ref ||
+    //     ref_frame == ref_frame_dist_info->nearest_future_ref)
+    //   continue;
+    if (av1_is_ref_pruned_by_pme(pme_data, cm, frame_idx, ref_idx, mi_row,
+                                 mi_col, bsize))
+      pruned_refs |= 1 << ref_idx;
+  }
+  return pruned_refs;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
                                        const AV1_COMP *cpi, MACROBLOCK *x,
                                        BLOCK_SIZE bsize) {
@@ -4408,6 +4455,20 @@ static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
       }
     }
   }
+
+#if CONFIG_PYRAMID_ME
+  // Prune the single reference NEWMV mode of the reference frames pruned by the
+  // pyramid motion estimation, for the square and the rectangular blocks. The
+  // nearest past and future reference frames are not pruned.
+  if (inter_sf->prune_ref_using_pme) {
+    const int pme_pruned_refs =
+        get_pme_pruned_refs(cpi, x->e_mbd.mi_row, x->e_mbd.mi_col, bsize);
+    for (ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME; ++ref_frame) {
+      if ((pme_pruned_refs >> (ref_frame - LAST_FRAME)) & 1)
+        mask->pred_modes[ref_frame] |= 1 << NEWMV;
+    }
+  }
+#endif  // CONFIG_PYRAMID_ME
 }
 
 static inline void init_neighbor_pred_buf(const OBMCBuffer *const obmc_buffer,
