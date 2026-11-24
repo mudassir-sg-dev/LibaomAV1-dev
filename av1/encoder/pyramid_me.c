@@ -300,6 +300,27 @@ int_mv av1_get_pme_mv(const PmeParams *const pme_data,
   return invalid_mv;
 }
 
+bool av1_is_ref_pruned_by_pme(const PmeParams *const pme_data,
+                              const AV1_COMMON *const cm, int frame_idx,
+                              int rf_idx, int mi_row, int mi_col,
+                              BLOCK_SIZE bsize) {
+  // 64x64 blocks covered by the block, within the frame: one for the blocks up
+  // to 64x64 in width and height, which do not cross the 64x64 block
+  // boundaries, and up to two or four for the larger ones.
+  const int mi_row_end =
+      AOMMIN(mi_row + mi_size_high[bsize], cm->mi_params.mi_rows);
+  const int mi_col_end =
+      AOMMIN(mi_col + mi_size_wide[bsize], cm->mi_params.mi_cols);
+  for (int row = mi_row; row < mi_row_end; row += MI_SIZE_64X64) {
+    for (int col = mi_col; col < mi_col_end; col += MI_SIZE_64X64) {
+      if (!get_pme_sb_stats(pme_data, cm, frame_idx, rf_idx, row, col)
+               ->prune_ref)
+        return false;
+    }
+  }
+  return true;
+}
+
 // Returns true if the pyramid is allocated for the size of 'frame'.
 static inline bool is_pme_pyr_allocated_for_frame(
     const ImagePyramid *pyr, const YV12_BUFFER_CONFIG *frame) {
@@ -1506,7 +1527,7 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
     if (this_sb_stats->prune_ref) continue;
 
     // Prune references whose SAD is much worse than the best reference.
-    if (0 && prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
+    if ( prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
         ref_frame != BWDREF_FRAME) {
       if ((int64_t)(this_sb_stats->best_pme_stats.cost - best_pme_cost) * 100 >
           (int64_t)prune_ref_sad_thresh * best_pme_cost) {

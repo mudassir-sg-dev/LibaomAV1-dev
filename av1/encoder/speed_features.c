@@ -2379,6 +2379,7 @@ static inline void init_tpl_sf(TPL_SPEED_FEATURES *tpl_sf) {
   tpl_sf->subpel_force_stop = EIGHTH_PEL;
   tpl_sf->search_method = NSTEP;
   tpl_sf->prune_ref_frames_in_tpl = 0;
+  tpl_sf->prune_ref_using_pme = 0;
   tpl_sf->allow_compound_pred = 1;
   tpl_sf->use_y_only_rate_distortion = 0;
   tpl_sf->use_sad_for_mode_decision = 0;
@@ -2529,6 +2530,7 @@ static inline void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->reduce_inter_modes = 0;
   inter_sf->alt_ref_search_fp = 0;
   inter_sf->prune_single_ref = 0;
+  inter_sf->prune_ref_using_pme = 0;
   inter_sf->prune_comp_ref_frames = 0;
   inter_sf->selective_ref_frame = 0;
   inter_sf->retain_last2_in_partial_high_motion = 0;
@@ -2823,6 +2825,20 @@ static void set_subpel_search_method(
     mv_search_params->find_fractional_mv_step = av1_return_min_sub_pixel_mv;
 }
 
+#if CONFIG_PYRAMID_ME
+// Enables the block level reference frame pruning based on the pyramid motion
+// estimation for speeds 1, 2 and 3 of the good encoding mode, in the rd search
+// and in the motion search of tpl.
+static void set_pme_ref_pruning_sf(SPEED_FEATURES *const sf, int speed) {
+  if (speed < 1 || speed > 3) return;
+  sf->inter_sf.prune_ref_using_pme = 1;
+  // Not depending on 'boosted': tpl runs for the frames of the sub-GOP before
+  // the speed features of its first frame are set, with the ones of the
+  // previous frame.
+  //sf->tpl_sf.prune_ref_using_pme = 1;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 void av1_set_speed_features_framesize_dependent(AV1_COMP *cpi, int speed) {
   SPEED_FEATURES *const sf = &cpi->sf;
   const AV1EncoderConfig *const oxcf = &cpi->oxcf;
@@ -2830,6 +2846,9 @@ void av1_set_speed_features_framesize_dependent(AV1_COMP *cpi, int speed) {
   switch (oxcf->mode) {
     case GOOD:
       set_good_speed_feature_framesize_dependent(cpi, sf, speed);
+#if CONFIG_PYRAMID_ME
+      set_pme_ref_pruning_sf(sf, speed);
+#endif  // CONFIG_PYRAMID_ME
       break;
     case ALLINTRA:
       set_allintra_speed_feature_framesize_dependent(cpi, sf, speed);

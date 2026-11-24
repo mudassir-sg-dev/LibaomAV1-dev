@@ -268,6 +268,15 @@ typedef struct TplParams {
    * Factor to adjust r0 if TPL uses a subset of frames in the gf group.
    */
   double r0_adjust_factor;
+
+#if CONFIG_PYRAMID_ME
+  /*!
+   * The nearest past and future reference frames of the frame being processed
+   * (bit i for ref_frame[i]), which are not pruned using the pyramid motion
+   * estimation (see tpl_sf.prune_ref_using_pme).
+   */
+  int pme_nearest_refs;
+#endif  // CONFIG_PYRAMID_ME
 } TplParams;
 
 #if CONFIG_BITRATE_ACCURACY || CONFIG_RATECTRL_LOG
