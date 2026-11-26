@@ -1416,7 +1416,7 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
     if (this_sb_stats->prune_ref) continue;
 
     // Prune references whose SAD is much worse than the best reference.
-    if (prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
+    if (0 && prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
         ref_frame != BWDREF_FRAME) {
       if ((int64_t)(this_sb_stats->best_pme_stats.cost - best_pme_cost) * 100 >
           (int64_t)prune_ref_sad_thresh * best_pme_cost) {
