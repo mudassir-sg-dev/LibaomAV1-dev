@@ -4269,6 +4269,48 @@ static inline void default_skip_mask(mode_skip_mask_t *mask, REF_SET ref_set) {
   }
 }
 
+#if CONFIG_PYRAMID_ME
+// Returns the reference frames (bit i for LAST_FRAME + i) whose pyramid motion
+// estimation (PME) cost for the block is more than 1.2 times the best PME cost
+// of the block. The nearest past and future reference frames, and the
+// reference frames without a PME cost, are not included.
+static int get_pme_pruned_refs(const AV1_COMP *cpi, int mi_row, int mi_col,
+                               BLOCK_SIZE bsize) {
+  // The PME stats are available for square blocks from 8x8 to 64x64.
+  if (bsize != BLOCK_8X8 && bsize != BLOCK_16X16 && bsize != BLOCK_32X32 &&
+      bsize != BLOCK_64X64)
+    return 0;
+  const PmeParams *const pme_data = &cpi->ppi->pme_data;
+  if (!av1_pme_stats_ready(pme_data, cpi->gf_frame_index)) return 0;
+
+  int cost[INTER_REFS_PER_FRAME];
+  int best_cost = INT_MAX;
+  for (int ref_idx = 0; ref_idx < INTER_REFS_PER_FRAME; ++ref_idx) {
+    cost[ref_idx] = INT_MAX;
+    if (!(cpi->ref_frame_flags & av1_ref_frame_flag_list[ref_idx + LAST_FRAME]))
+      continue;
+    av1_get_pme_mv(pme_data, &cpi->common, &cost[ref_idx], cpi->gf_frame_index,
+                   ref_idx, mi_row, mi_col, bsize);
+    best_cost = AOMMIN(best_cost, cost[ref_idx]);
+  }
+  if (best_cost == INT_MAX) return 0;
+
+  const RefFrameDistanceInfo *const ref_frame_dist_info =
+      &cpi->ref_frame_dist_info;
+  int pruned_refs = 0;
+  for (int ref_idx = 0; ref_idx < INTER_REFS_PER_FRAME; ++ref_idx) {
+    const MV_REFERENCE_FRAME ref_frame = ref_idx + LAST_FRAME;
+    if (ref_frame == ref_frame_dist_info->nearest_past_ref ||
+        ref_frame == ref_frame_dist_info->nearest_future_ref)
+      continue;
+    if (cost[ref_idx] == INT_MAX) continue;
+    if ((int64_t)cost[ref_idx] * 10 > (int64_t)best_cost * 12)
+      pruned_refs |= 1 << ref_idx;
+  }
+  return pruned_refs;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
                                        const AV1_COMP *cpi, MACROBLOCK *x,
                                        BLOCK_SIZE bsize) {
@@ -4444,6 +4486,19 @@ static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
       }
     }
   }
+
+#if CONFIG_PYRAMID_ME
+  // Prune the single reference modes of the reference frames with a high
+  // pyramid motion estimation cost.
+  if (inter_sf->prune_ref_using_pme) {
+    const int pme_pruned_refs =
+        get_pme_pruned_refs(cpi, x->e_mbd.mi_row, x->e_mbd.mi_col, bsize);
+    for (ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME; ++ref_frame) {
+      if ((pme_pruned_refs >> (ref_frame - LAST_FRAME)) & 1)
+        mask->pred_modes[ref_frame] |= INTER_SINGLE_ALL;
+    }
+  }
+#endif  // CONFIG_PYRAMID_ME
 }
 
 static inline void init_neighbor_pred_buf(const OBMCBuffer *const obmc_buffer,

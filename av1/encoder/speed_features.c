@@ -1312,6 +1312,12 @@ static void set_good_speed_features_framesize_independent(
     sf->pme_sf.post_abs_pme_sad_thresh = 12000;
     sf->pme_sf.post_static_scale = 8;
     sf->pme_sf.post_low_sad_scale = 8;
+    // Use the PME stats in the rd search and in tpl. The tpl speed features do
+    // not depend on 'boosted': tpl runs for all the frames of the sub-GOP with
+    // the speed features of the frame encoded before it.
+    sf->inter_sf.prune_ref_using_pme = boosted ? 0 : 1;
+    sf->tpl_sf.prune_ref_using_pme = 1;
+    sf->tpl_sf.use_pme_mv = 1;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->part_sf.intra_cnn_based_part_prune_level =
@@ -1610,6 +1616,9 @@ static void set_good_speed_features_framesize_independent(
   if (speed >= 4) {
 #if CONFIG_PYRAMID_ME
     sf->pme_sf.enable_pyramid_me = false;
+    sf->inter_sf.prune_ref_using_pme = 0;
+    sf->tpl_sf.prune_ref_using_pme = 0;
+    sf->tpl_sf.use_pme_mv = 0;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->gm_sf.prune_zero_mv_with_sse = 2;
@@ -2571,6 +2580,8 @@ static inline void init_tpl_sf(TPL_SPEED_FEATURES *tpl_sf) {
   tpl_sf->subpel_force_stop = EIGHTH_PEL;
   tpl_sf->search_method = NSTEP;
   tpl_sf->prune_ref_frames_in_tpl = 0;
+  tpl_sf->prune_ref_using_pme = 0;
+  tpl_sf->use_pme_mv = 0;
   tpl_sf->allow_compound_pred = 1;
   tpl_sf->use_y_only_rate_distortion = 0;
   tpl_sf->use_sad_for_mode_decision = 0;
@@ -2724,6 +2735,7 @@ static inline void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->reduce_inter_modes = 0;
   inter_sf->alt_ref_search_fp = 0;
   inter_sf->prune_single_ref = 0;
+  inter_sf->prune_ref_using_pme = 0;
   inter_sf->prune_comp_ref_frames = 0;
   inter_sf->selective_ref_frame = 0;
   inter_sf->retain_last2_in_partial_high_motion = 0;

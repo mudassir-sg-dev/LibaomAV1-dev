@@ -581,6 +581,15 @@ typedef struct TPL_SPEED_FEATURES {
   // Prune reference frames in TPL.
   int prune_ref_frames_in_tpl;
 
+  // Skip the motion search of a reference frame for a block if its pyramid
+  // motion estimation (PME) cost is more than 1.2 times the best PME cost of
+  // the block. The nearest past and future reference frames are not pruned.
+  int prune_ref_using_pme;
+
+  // Use the PME MV of a block, when available, in place of the full pel motion
+  // search. The sub pel motion search still refines it.
+  int use_pme_mv;
+
   // Support compound predictions.
   int allow_compound_pred;
 
@@ -1149,6 +1158,12 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // disabled for 0. An increasing value indicates more aggressive pruning
   // threshold.
   int prune_single_ref;
+
+  // Prune the single reference modes of a reference frame for a block if its
+  // pyramid motion estimation (PME) cost is more than 1.2 times the best PME
+  // cost of the block. Applies to 8x8, 16x16, 32x32 and 64x64 blocks. The
+  // nearest past and future reference frames are not pruned.
+  int prune_ref_using_pme;
 
   // Prune compound reference frames
   // 0 no pruning
