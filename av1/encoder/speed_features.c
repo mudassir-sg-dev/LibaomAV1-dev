@@ -1304,8 +1304,6 @@ static void set_good_speed_features_framesize_independent(
     sf->pme_sf.lvl2_qp_based_window_scaling = true;
     sf->pme_sf.post_search_window = (SearchWindowCfg){ 84, 224, 84, 224 };
     sf->pme_sf.post_qp_based_window_scaling = true;
-    sf->pme_sf.post_prune_ref_sad_thresh[0] = 80;
-    sf->pme_sf.post_prune_ref_sad_thresh[1] = 5;
     sf->pme_sf.post_mv_based_search_win = false;
     sf->pme_sf.post_search_win_thresh = 0;
     sf->pme_sf.post_is_nearest_ref = false;
