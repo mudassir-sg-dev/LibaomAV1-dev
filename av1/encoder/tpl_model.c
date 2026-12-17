@@ -1586,6 +1586,11 @@ static inline void init_mc_flow_dispenser(AV1_COMP *cpi, int frame_idx,
     }
   }
 
+  // Disable LAST3_FRAME after the pruning above, so that the other reference
+  // frames stay the ones the encode stage uses.
+  if (cpi->sf.tpl_sf.disable_last3_ref)
+    tpl_data->ref_frame[LAST3_FRAME - LAST_FRAME] = NULL;
+
 #if CONFIG_PYRAMID_ME
   // Nearest past ([0]) and future ([1]) reference frames searched by tpl.
   int nearest_idx[2] = { -1, -1 };

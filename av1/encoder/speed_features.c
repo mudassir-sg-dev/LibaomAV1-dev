@@ -1319,6 +1319,11 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_ref_using_pme = boosted ? 0 : 1;
     sf->tpl_sf.prune_ref_using_pme = 1;
     sf->tpl_sf.use_pme_mv = 1;
+    // Disable LAST3_FRAME in the pyramid motion estimation, in tpl and, for the
+    // square blocks, in the rd mode search.
+    sf->pme_sf.disable_last3_ref = true;
+    sf->tpl_sf.disable_last3_ref = true;
+    sf->inter_sf.disable_last3_ref_for_sq_blocks = true;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->part_sf.intra_cnn_based_part_prune_level =
@@ -1624,6 +1629,9 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_ref_using_pme = 0;
     sf->tpl_sf.prune_ref_using_pme = 0;
     sf->tpl_sf.use_pme_mv = 0;
+    sf->pme_sf.disable_last3_ref = false;
+    sf->tpl_sf.disable_last3_ref = false;
+    sf->inter_sf.disable_last3_ref_for_sq_blocks = false;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->gm_sf.prune_zero_mv_with_sse = 2;
@@ -2586,6 +2594,7 @@ static inline void init_tpl_sf(TPL_SPEED_FEATURES *tpl_sf) {
   tpl_sf->prune_ref_frames_in_tpl = 0;
   tpl_sf->prune_ref_using_pme = 0;
   tpl_sf->use_pme_mv = 0;
+  tpl_sf->disable_last3_ref = false;
   tpl_sf->allow_compound_pred = 1;
   tpl_sf->use_y_only_rate_distortion = 0;
   tpl_sf->use_sad_for_mode_decision = 0;
@@ -2602,6 +2611,7 @@ static inline void init_pme_sf(PYRAMID_ME_SPEED_FEATURES *pme_sf) {
   pme_sf->enable_zero_mv_sad = false;
   pme_sf->enable_mv_cost = false;
   pme_sf->use_alt_rows_for_sad = true;
+  pme_sf->disable_last3_ref = false;
 
   pme_sf->zero_mv_sad_thresh = 0;
   pme_sf->zero_mv_sad_pct = 0;
@@ -2740,6 +2750,7 @@ static inline void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->alt_ref_search_fp = 0;
   inter_sf->prune_single_ref = 0;
   inter_sf->prune_ref_using_pme = 0;
+  inter_sf->disable_last3_ref_for_sq_blocks = false;
   inter_sf->prune_comp_ref_frames = 0;
   inter_sf->selective_ref_frame = 0;
   inter_sf->retain_last2_in_partial_high_motion = 0;

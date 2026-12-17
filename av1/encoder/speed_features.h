@@ -588,6 +588,12 @@ typedef struct TPL_SPEED_FEATURES {
   // search. The sub pel motion search still refines it.
   int use_pme_mv;
 
+  // Do not search LAST3_FRAME in tpl, for all the frames. The blocks then have
+  // no tpl stats (MV and prediction error) w.r.t. LAST3_FRAME, so the encode
+  // stage neither prunes the LAST3_FRAME modes with the tpl stats nor starts
+  // their motion search from the tpl MVs.
+  bool disable_last3_ref;
+
   // Support compound predictions.
   int allow_compound_pred;
 
@@ -630,6 +636,11 @@ typedef struct PYRAMID_ME_SPEED_FEATURES {
   // Compute the SAD on every other row in the pyramid motion search and scale
   // it to the full block.
   bool use_alt_rows_for_sad;
+
+  // Do not search LAST3_FRAME in the pyramid motion estimation, for all the
+  // frames. The blocks then have no PME stats w.r.t. LAST3_FRAME, and the
+  // source pyramid of a frame used only as LAST3_FRAME is not computed.
+  bool disable_last3_ref;
 
   // Zero MV SAD based reference pruning. When the best zero MV SAD over the
   // references is below zero_mv_sad_thresh (an absolute 64x64 SAD), a reference
@@ -1162,6 +1173,15 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // cost of the block. Applies to 8x8, 16x16, 32x32 and 64x64 blocks. The
   // nearest past and future reference frames are not pruned.
   int prune_ref_using_pme;
+
+  // Disable LAST3_FRAME in the rd mode search of the square blocks (4x4 to
+  // 128x128), for all the frames: its single reference modes, the compound
+  // modes with LAST3_FRAME as either reference, and skip mode when it uses
+  // LAST3_FRAME. Its MV prediction is skipped too, so its pred_mv_sad does not
+  // take part in the pruning of the other reference frames. The rectangular
+  // blocks still search LAST3_FRAME. Not applied to a block whose segment has
+  // a fixed reference frame (SEG_LVL_REF_FRAME).
+  bool disable_last3_ref_for_sq_blocks;
 
   // Prune compound reference frames
   // 0 no pruning

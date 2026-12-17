@@ -2122,14 +2122,18 @@ static void init_pyramids_for_pme(AV1_COMP *cpi,
   const int bit_depth = cpi->common.seq_params->bit_depth;
   bool src_pyr_needed_buffer[MAX_LENGTH_PME_FRAME_STATS] = { false };
   bool *const src_pyr_needed = &src_pyr_needed_buffer[REF_FRAMES + 1];
+  const bool disable_last3_ref = cpi->sf.pme_sf.disable_last3_ref;
 
   for (int frame_idx = 0; frame_idx < pme_data->num_frames; ++frame_idx) {
     if (skip_frame_for_pme(cpi, frame_params, frame_idx)) continue;
     const PmeFrameStats *const frame_stats =
         &pme_data->frame_stats_ptr[frame_idx];
     src_pyr_needed[frame_idx] = true;
-    for (int idx = 0; idx < INTER_REFS_PER_FRAME; ++idx)
+    for (int idx = 0; idx < INTER_REFS_PER_FRAME; ++idx) {
+      // LAST3_FRAME is not searched when disabled.
+      if (disable_last3_ref && idx == LAST3_FRAME - LAST_FRAME) continue;
       src_pyr_needed[frame_stats->ref_map_index[idx]] = true;
+    }
   }
 
   for (int frame_idx = -REF_FRAMES; frame_idx < pme_data->num_frames;
@@ -2200,6 +2204,10 @@ static int init_frame_for_pme(AV1_COMP *cpi, int frame_idx) {
         pme_data->ref_src_pyr[idx] = NULL;
     }
   }
+  // Disable LAST3_FRAME after the pruning above, so that the other reference
+  // frames stay the ones the encode stage uses.
+  if (cpi->sf.pme_sf.disable_last3_ref)
+    pme_data->ref_src_pyr[LAST3_FRAME - LAST_FRAME] = NULL;
 
   // Q index of the frame.
   int base_qindex = pme_data->pframe_qindex;

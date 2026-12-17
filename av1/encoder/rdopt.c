@@ -3847,6 +3847,20 @@ static inline void calc_target_weighted_pred(
     const uint8_t *above, int above_stride, const uint8_t *left,
     int left_stride);
 
+// Returns true if LAST3_FRAME is disabled in the rd mode search of the block:
+// for the square blocks, when the speed feature is on. It stays enabled for a
+// block whose segment has a fixed reference frame, so that a mode can always
+// be picked.
+static inline bool is_last3_ref_disabled(const AV1_COMP *cpi,
+                                         const MACROBLOCKD *xd,
+                                         BLOCK_SIZE bsize) {
+  if (!cpi->sf.inter_sf.disable_last3_ref_for_sq_blocks) return false;
+  if (block_size_wide[bsize] != block_size_high[bsize] || bsize > BLOCK_64X64)
+    return false;
+  return !segfeature_active(&cpi->common.seg, xd->mi[0]->segment_id,
+                            SEG_LVL_REF_FRAME);
+}
+
 static inline void rd_pick_skip_mode(
     RD_STATS *rd_cost, InterModeSearchState *search_state,
     const AV1_COMP *const cpi, MACROBLOCK *const x, BLOCK_SIZE bsize,
@@ -3875,6 +3889,12 @@ static inline void rd_pick_skip_mode(
       get_prediction_mode_idx(this_mode, ref_frame, second_ref_frame);
 
   if (mode_index == THR_INVALID) {
+    return;
+  }
+
+  // Skip mode is not searched when one of its reference frames is disabled.
+  if ((ref_frame == LAST3_FRAME || second_ref_frame == LAST3_FRAME) &&
+      is_last3_ref_disabled(cpi, xd, bsize)) {
     return;
   }
 
@@ -4489,6 +4509,16 @@ static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
     }
   }
 #endif  // CONFIG_PYRAMID_ME
+
+  // Disable LAST3_FRAME in the single reference modes, and in the compound
+  // modes as the first or the second reference.
+  if (is_last3_ref_disabled(cpi, xd, bsize)) {
+    mask->pred_modes[LAST3_FRAME] |= INTER_SINGLE_ALL;
+    for (ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME; ++ref_frame) {
+      mask->ref_combo[ref_frame][LAST3_FRAME + 1] = true;
+      mask->ref_combo[LAST3_FRAME][ref_frame + 1] = true;
+    }
+  }
 }
 
 static inline void init_neighbor_pred_buf(const OBMCBuffer *const obmc_buffer,
@@ -4583,6 +4613,7 @@ static inline void set_params_rd_pick_inter_mode(
   const int mi_col = xd->mi_col;
   x->best_pred_mv_sad[0] = INT_MAX;
   x->best_pred_mv_sad[1] = INT_MAX;
+  const bool last3_ref_disabled = is_last3_ref_disabled(cpi, xd, bsize);
 
   for (MV_REFERENCE_FRAME ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME;
        ++ref_frame) {
@@ -4597,6 +4628,8 @@ static inline void set_params_rd_pick_inter_mode(
           !is_ref_frame_used_in_cache(ref_frame, x->mb_mode_cache)) {
         continue;
       }
+      // LAST3_FRAME is not searched for this block.
+      if (last3_ref_disabled && ref_frame == LAST3_FRAME) continue;
       assert(get_ref_frame_yv12_buf(cm, ref_frame) != NULL);
       setup_buffer_ref_mvs_inter(cpi, x, ref_frame, bsize, yv12_mb);
     }
@@ -4629,6 +4662,11 @@ static inline void set_params_rd_pick_inter_mode(
 
       if (skip_ref_frame_mask & (1 << ref_frame) &&
           !is_ref_frame_used_in_cache(ref_frame, x->mb_mode_cache)) {
+        continue;
+      }
+      // No compound mode with LAST3_FRAME is searched for this block.
+      if (last3_ref_disabled &&
+          (rf[0] == LAST3_FRAME || rf[1] == LAST3_FRAME)) {
         continue;
       }
       // Ref mv list population is not required, when compound references are
