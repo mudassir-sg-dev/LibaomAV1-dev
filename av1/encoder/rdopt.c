@@ -4259,6 +4259,76 @@ static inline void default_skip_mask(mode_skip_mask_t *mask, REF_SET ref_set) {
   }
 }
 
+#if CONFIG_PYRAMID_ME
+// SAD of a reference frame pruned by the pyramid motion estimation, in percent
+// of the best SAD of the reference frames it kept, above which the NEWMV mode
+// of the pruned reference frame is pruned for the block: for a reference frame
+// that is not of a better quality than the one of the best SAD ([0]), and for
+// one that is ([1]), i.e. of a lower base q index. The pyramid motion
+// estimation runs on the source frames, so its SADs do not see that a
+// reference frame coded with a lower q index predicts better than its SAD
+// says: such a reference frame needs a larger SAD to be pruned.
+static const int pme_newmv_prune_sad_pct[2] = { 100, 120 };
+
+// Returns the reference frames (bit i for LAST_FRAME + i) whose NEWMV mode is
+// pruned for the block using the pyramid motion estimation stats. The pyramid
+// motion estimation prunes a reference frame for a whole 64x64 block, from
+// its SAD of that block: its NEWMV mode is pruned only if its SAD for the
+// block itself confirms that it is worse than the best reference frame.
+static int get_pme_newmv_pruned_refs(const AV1_COMP *cpi, int mi_row,
+                                     int mi_col, BLOCK_SIZE bsize) {
+  const PmeParams *const pme_data = &cpi->ppi->pme_data;
+  const int frame_idx = cpi->gf_frame_index;
+  if (!av1_pme_stats_ready(pme_data, frame_idx)) return 0;
+
+  // Level 1 prunes in the leaf frames only.
+  if (cpi->sf.inter_sf.prune_newmv_using_pme < 2 &&
+      cpi->ppi->gf_group.update_type[frame_idx] != LF_UPDATE)
+    return 0;
+
+  const AV1_COMMON *const cm = &cpi->common;
+  int sad[INTER_REFS_PER_FRAME];
+  bool is_pruned[INTER_REFS_PER_FRAME];
+  // Best SAD of the reference frames the pyramid motion estimation kept.
+  int best_sad = INT_MAX;
+  int best_ref_idx = -1;
+  for (int ref_idx = 0; ref_idx < INTER_REFS_PER_FRAME; ++ref_idx) {
+    sad[ref_idx] = INT_MAX;
+    is_pruned[ref_idx] = false;
+    if (!(cpi->ref_frame_flags & av1_ref_frame_flag_list[ref_idx + LAST_FRAME]))
+      continue;
+    sad[ref_idx] =
+        av1_get_pme_block_sad(pme_data, cm, frame_idx, ref_idx, mi_row, mi_col,
+                              bsize, &is_pruned[ref_idx]);
+    if (!is_pruned[ref_idx] && sad[ref_idx] < best_sad) {
+      best_sad = sad[ref_idx];
+      best_ref_idx = ref_idx;
+    }
+  }
+  if (best_ref_idx < 0) return 0;
+
+  const RefFrameDistanceInfo *const dist_info = &cpi->ref_frame_dist_info;
+  const int best_qindex =
+      get_ref_frame_buf(cm, best_ref_idx + LAST_FRAME)->base_qindex;
+  int pruned_refs = 0;
+  for (int ref_idx = 0; ref_idx < INTER_REFS_PER_FRAME; ++ref_idx) {
+    const MV_REFERENCE_FRAME ref_frame = ref_idx + LAST_FRAME;
+    // A pruned reference frame without SAD for the block is not confirmed.
+    if (!is_pruned[ref_idx] || sad[ref_idx] == INT_MAX) continue;
+    // The nearest reference frames are never pruned.
+    if (ref_frame == dist_info->nearest_past_ref ||
+        ref_frame == dist_info->nearest_future_ref)
+      continue;
+    const int is_better_quality =
+        get_ref_frame_buf(cm, ref_frame)->base_qindex < best_qindex;
+    if ((int64_t)sad[ref_idx] * 100 >
+        (int64_t)best_sad * pme_newmv_prune_sad_pct[is_better_quality])
+      pruned_refs |= 1 << ref_idx;
+  }
+  return pruned_refs;
+}
+#endif  // CONFIG_PYRAMID_ME
+
 static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
                                        const AV1_COMP *cpi, MACROBLOCK *x,
                                        BLOCK_SIZE bsize) {
@@ -4434,6 +4504,21 @@ static inline void init_mode_skip_mask(mode_skip_mask_t *mask,
       }
     }
   }
+
+#if CONFIG_PYRAMID_ME
+  // Prune the single reference NEWMV mode of the reference frames pruned by the
+  // pyramid motion estimation, when their SAD for the block confirms it. Only
+  // the square blocks are pruned.
+  if (inter_sf->prune_newmv_using_pme &&
+      block_size_wide[bsize] == block_size_high[bsize] && bsize <=BLOCK_64X64) {
+    const int pme_pruned_refs =
+        get_pme_newmv_pruned_refs(cpi, x->e_mbd.mi_row, x->e_mbd.mi_col, bsize);
+    for (ref_frame = LAST_FRAME; ref_frame <= ALTREF_FRAME; ++ref_frame) {
+      if ((pme_pruned_refs >> (ref_frame - LAST_FRAME)) & 1)
+        mask->pred_modes[ref_frame] |= 1 << NEWMV;
+    }
+  }
+#endif  // CONFIG_PYRAMID_ME
 }
 
 static inline void init_neighbor_pred_buf(const OBMCBuffer *const obmc_buffer,

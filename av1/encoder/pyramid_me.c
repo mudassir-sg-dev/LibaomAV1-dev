@@ -320,6 +320,46 @@ int_mv av1_get_pme_mv(const PmeParams *const pme_data,
   return invalid_mv;
 }
 
+int av1_get_pme_block_sad(const PmeParams *const pme_data,
+                          const AV1_COMMON *const cm, int frame_idx, int rf_idx,
+                          int mi_row, int mi_col, BLOCK_SIZE bsize,
+                          bool *is_pruned) {
+  assert(rf_idx >= 0 && rf_idx < INTER_REFS_PER_FRAME);
+  assert(av1_pme_stats_ready(pme_data, frame_idx));
+  // The block is covered by square blocks of its smaller dimension, from 8x8
+  // (the one containing a smaller block) to 64x64.
+  const int min_dim = AOMMIN(block_size_wide[bsize], block_size_high[bsize]);
+  const BLOCK_SIZE sq_bsize = min_dim <= 8    ? BLOCK_8X8
+                              : min_dim == 16 ? BLOCK_16X16
+                              : min_dim == 32 ? BLOCK_32X32
+                                              : BLOCK_64X64;
+  const int sq_mi_size = mi_size_wide[sq_bsize];
+  const int mi_row_end =
+      AOMMIN(mi_row + mi_size_high[bsize], cm->mi_params.mi_rows);
+  const int mi_col_end =
+      AOMMIN(mi_col + mi_size_wide[bsize], cm->mi_params.mi_cols);
+  int64_t sad = 0;
+  *is_pruned = false;
+  for (int row = mi_row & ~(sq_mi_size - 1); row < mi_row_end;
+       row += sq_mi_size) {
+    for (int col = mi_col & ~(sq_mi_size - 1); col < mi_col_end;
+         col += sq_mi_size) {
+      const PmeSbStats *const sb_stats =
+          get_pme_sb_stats(pme_data, cm, frame_idx, rf_idx, row, col);
+      const int blk_idx = get_pme_blk_idx(row, col, sq_bsize);
+      const MvStats *const stats =
+          sq_bsize == BLOCK_8X8     ? &sb_stats->post_pme_stats_b8[blk_idx]
+          : sq_bsize == BLOCK_16X16 ? &sb_stats->post_pme_stats_b16[blk_idx]
+          : sq_bsize == BLOCK_32X32 ? &sb_stats->post_pme_stats_b32[blk_idx]
+                                    : &sb_stats->post_pme_stats_b64;
+      if (stats->cost == INT_MAX) return INT_MAX;
+      sad += stats->cost;
+      *is_pruned |= sb_stats->prune_ref;
+    }
+  }
+  return (int)AOMMIN(sad, INT_MAX - 1);
+}
+
 const PmeBestSbStats *av1_get_best_pme_stats(const PmeParams *const pme_data,
                                              const AV1_COMMON *const cm,
                                              int frame_idx, int sb_row,
@@ -1534,6 +1574,10 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
   const int var_8x8_div2_thresh = pme_sf->post_var_8x8_div2_thresh;
   const PYRAMID_LEVEL last_pyr_level =
       get_last_pyr_level(pme_sf->enable_pyr_level);
+  const int pruned_ref_search_window_w =
+      pme_sf->post_pruned_ref_search_window_w;
+  const int pruned_ref_search_window_h =
+      pme_sf->post_pruned_ref_search_window_h;
 
   for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
     PmeSbStats *const this_sb_stats = &(*pme_sb_stats)[rf_idx];
@@ -1546,13 +1590,18 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
     if (ref_pyr[rf_idx] == NULL) continue;
     if (this_sb_stats->prune_ref) continue;
 
-    // Prune references whose SAD is much worse than the best reference.
+    // Prune references whose SAD is much worse than the best reference. When
+    // the speed feature sets a search window for them, that small window is
+    // still searched around their best MV: it gives the SADs of their blocks
+    // at a fraction of the cost of the full search.
+    bool is_pruned = false;
     if (prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
         ref_frame != BWDREF_FRAME) {
       if ((int64_t)(this_sb_stats->best_pme_stats.cost - best_pme_cost) * 100 >
           (int64_t)prune_ref_sad_thresh * best_pme_cost) {
         this_sb_stats->prune_ref = true;
-        continue;
+        if (pruned_ref_search_window_w == 0) continue;
+        is_pruned = true;
       }
     }
 
@@ -1576,11 +1625,16 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
         cand_mv_cost(mv_cost, this_sb_stats->best_pme_stats.mv.as_fullmv);
     int search_area_width;
     int search_area_height;
-    get_post_pme_search_window(
-        cpi, cur_lyr, ref_lyr, &x_search_center, &y_search_center,
-        post_search_window, &search_area_width, &search_area_height, pos_x,
-        pos_y, cur_disp_order_idx, ref_disp_order_idx[rf_idx], best_pme_sad,
-        zero_mv_sad, rf_idx, mv_cost);
+    if (is_pruned) {
+      search_area_width = pruned_ref_search_window_w;
+      search_area_height = pruned_ref_search_window_h;
+    } else {
+      get_post_pme_search_window(
+          cpi, cur_lyr, ref_lyr, &x_search_center, &y_search_center,
+          post_search_window, &search_area_width, &search_area_height, pos_x,
+          pos_y, cur_disp_order_idx, ref_disp_order_idx[rf_idx], best_pme_sad,
+          zero_mv_sad, rf_idx, mv_cost);
+    }
 
     // Setup frame buffer pointers.
     setup_pred_plane(cur_y, bsize, cur_lyr->buffer, cur_lyr->width,
@@ -1597,7 +1651,8 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
     assert(cur_y->height == ref_y->height);
 
     int_mv mv;
-    if (var_8x8_enable && (search_area_width * search_area_height > 24)) {
+    if (!is_pruned && var_8x8_enable &&
+        (search_area_width * search_area_height > 24)) {
       mv.as_fullmv =
           (FULLPEL_MV){ .row = y_search_center, .col = x_search_center };
       // 1x1 search window at the search center: its 8x8 SADs give the initial

@@ -1306,6 +1306,8 @@ static void set_good_speed_features_framesize_independent(
     sf->pme_sf.post_qp_based_window_scaling = true;
     sf->pme_sf.post_prune_ref_sad_thresh[0] = 80;
     sf->pme_sf.post_prune_ref_sad_thresh[1] = 5;
+    sf->pme_sf.post_pruned_ref_search_window_w = 8;
+    sf->pme_sf.post_pruned_ref_search_window_h = 3;
     sf->pme_sf.post_mv_based_search_win = false;
     sf->pme_sf.post_search_win_thresh = 0;
     sf->pme_sf.post_is_nearest_ref = false;
@@ -1315,6 +1317,7 @@ static void set_good_speed_features_framesize_independent(
     sf->pme_sf.post_abs_pme_sad_thresh = 12000;
     sf->pme_sf.post_static_scale = 8;
     sf->pme_sf.post_low_sad_scale = 8;
+    sf->inter_sf.prune_newmv_using_pme = 2;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->part_sf.intra_cnn_based_part_prune_level =
@@ -1617,6 +1620,7 @@ static void set_good_speed_features_framesize_independent(
   if (speed >= 4) {
 #if CONFIG_PYRAMID_ME
     sf->pme_sf.enable_pyramid_me = false;
+    sf->inter_sf.prune_newmv_using_pme = 0;
 #endif  // CONFIG_PYRAMID_ME
 
     sf->gm_sf.prune_zero_mv_with_sse = 2;
@@ -2618,6 +2622,8 @@ static inline void init_pme_sf(PYRAMID_ME_SPEED_FEATURES *pme_sf) {
   pme_sf->post_qp_based_window_scaling = false;
   pme_sf->post_prune_ref_sad_thresh[0] = INT_MAX;
   pme_sf->post_prune_ref_sad_thresh[1] = INT_MAX;
+  pme_sf->post_pruned_ref_search_window_w = 0;
+  pme_sf->post_pruned_ref_search_window_h = 0;
   pme_sf->post_var_8x8_enable = 1;
   pme_sf->post_var_8x8_mult2_thresh = INT_MAX;
   pme_sf->post_var_8x8_div4_thresh = 80000;
@@ -2730,6 +2736,7 @@ static inline void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->reduce_inter_modes = 0;
   inter_sf->alt_ref_search_fp = 0;
   inter_sf->prune_single_ref = 0;
+  inter_sf->prune_newmv_using_pme = 0;
   inter_sf->prune_comp_ref_frames = 0;
   inter_sf->selective_ref_frame = 0;
   inter_sf->retain_last2_in_partial_high_motion = 0;
