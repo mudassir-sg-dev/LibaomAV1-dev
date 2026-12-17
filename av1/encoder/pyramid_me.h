@@ -228,6 +228,14 @@ typedef struct PmeParams {
   // Display order index of the reference frames of the frame being processed.
   int ref_disp_order_idx[INTER_REFS_PER_FRAME];
 
+  // Indices (reference frame - LAST_FRAME) of the nearest forward (past) and
+  // backward (future) reference frames, in display order, of the frame being
+  // processed, among its reference frames that are searched. INVALID_IDX if
+  // the frame has no such reference frame. Used by the SAD based reference
+  // pruning and by the search window of the post pyramid ME.
+  int nearest_fwd_ref_idx;
+  int nearest_bwd_ref_idx;
+
   // Width and height of the 64x64 block being processed, clipped to the frame
   // size aligned to a multiple of 8.
   int aligned_bw;

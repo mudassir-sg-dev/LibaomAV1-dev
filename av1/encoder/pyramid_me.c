@@ -624,6 +624,14 @@ static inline void check_search_origin(const AV1_COMP *const cpi,
   }
 }
 
+// Returns whether the reference frame of index rf_idx is the nearest forward
+// or the nearest backward reference frame of the frame being processed.
+static inline bool is_nearest_ref_frame(const PmeParams *const pme_data,
+                                        int rf_idx) {
+  return rf_idx == pme_data->nearest_fwd_ref_idx ||
+         rf_idx == pme_data->nearest_bwd_ref_idx;
+}
+
 // Calculates the search window of post pyramid ME, and may move the search
 // center to MV 0.
 static void get_post_pme_search_window(
@@ -634,7 +642,6 @@ static void get_post_pme_search_window(
     int ref_disp_order_idx, int best_pme_sad, int zero_mv_sad, int rf_idx,
     PmeMvCost *mv_cost) {
   const PmeParams *const pme_data = &cpi->ppi->pme_data;
-  const MV_REFERENCE_FRAME ref_frame = rf_idx + LAST_FRAME;
 
   const PYRAMID_ME_SPEED_FEATURES *const pme_sf = &cpi->sf.pme_sf;
   const bool mv_based_search_win = pme_sf->post_mv_based_search_win;
@@ -669,8 +676,8 @@ static void get_post_pme_search_window(
   *search_window_h =
       AOMMIN(*search_window_h * scale_factor, search_window_cfg->max_h);
 
-  if (mv_based_search_win && (!is_nearest_ref || ref_frame == LAST_FRAME ||
-                              ref_frame == BWDREF_FRAME)) {
+  if (mv_based_search_win &&
+      (!is_nearest_ref || is_nearest_ref_frame(pme_data, rf_idx))) {
     *search_window_w = abs(*orig_x) > search_win_thresh ? (*search_window_w * 2)
                                                         : *search_window_w;
     *search_window_h = abs(*orig_y) > search_win_thresh ? (*search_window_h * 2)
@@ -1137,6 +1144,12 @@ static void calc_zero_mv_sad(
   PmeParams *const pme_data = &cpi->ppi->pme_data;
   const int max_layer_depth = cpi->ppi->gf_group.max_layer_depth;
   const int layer_depth = cpi->ppi->gf_group.layer_depth[pme_data->frame_idx];
+  const int nearest_fwd_ref_idx = pme_data->nearest_fwd_ref_idx;
+  const int nearest_bwd_ref_idx = pme_data->nearest_bwd_ref_idx;
+  // Whether the frame has a forward and a backward reference frame that is
+  // searched.
+  const bool has_fwd_ref = nearest_fwd_ref_idx != INVALID_IDX;
+  const bool has_bwd_ref = nearest_bwd_ref_idx != INVALID_IDX;
   int best_sad = INT_MAX;
 
   const int zero_sad_thresh = cpi->sf.pme_sf.zero_mv_sad_thresh;
@@ -1145,16 +1158,9 @@ static void calc_zero_mv_sad(
       cpi->sf.pme_sf.zero_mv_sad_safe_lmt_thresh;
 
   // Calculate SAD for 64x64 block
-  bool has_fwd_ref = false;
-  bool has_bwd_ref = false;
   for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
     PmeSbStats *const this_sb_stats = &(*pme_sb_stats)[rf_idx];
     if (ref_pyr[rf_idx] == NULL) continue;
-
-    const int ref_frame = rf_idx + 1;
-    if (ref_frame <= GOLDEN_FRAME) has_fwd_ref = true;
-    if (ref_frame >= BWDREF_FRAME && ref_frame <= ALTREF_FRAME)
-      has_bwd_ref = true;
 
     PyramidLayer *const ref_lyr = &ref_pyr[rf_idx]->layers[pyr_level];
     const uint8_t *ref_buf = &ref_lyr->buffer[pos_y * ref_lyr->stride + pos_x];
@@ -1176,11 +1182,12 @@ static void calc_zero_mv_sad(
     if (this_sad < best_sad) best_sad = this_sad;
   }
 
-  // Prune reference frame based on sad.
+  // Prune reference frame based on sad, except the nearest forward reference
+  // frame.
   if (layer_depth > 1 && best_sad < zero_sad_thresh) {
     for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
       if (ref_pyr[rf_idx] == NULL) continue;
-      if (rf_idx + 1 == LAST_FRAME) continue;
+      if (rf_idx == nearest_fwd_ref_idx) continue;
 
       PmeSbStats *const this_sb_stats = &(*pme_sb_stats)[rf_idx];
       if ((int64_t)(this_sb_stats->zero_mv_sad - best_sad) * 100 >
@@ -1193,18 +1200,17 @@ static void calc_zero_mv_sad(
       max_layer_depth > 0 && layer_depth >= max_layer_depth &&
       best_sad != INT_MAX) {
     bool enable_ref_frame_pruning = false;
-    const int sad_last_ref = (*pme_sb_stats)[LAST_FRAME - 1].zero_mv_sad;
-    const int sad_bwd_ref = (*pme_sb_stats)[BWDREF_FRAME - 1].zero_mv_sad;
+    const int sad_fwd_ref = (*pme_sb_stats)[nearest_fwd_ref_idx].zero_mv_sad;
+    const int sad_bwd_ref = (*pme_sb_stats)[nearest_bwd_ref_idx].zero_mv_sad;
 
-    if (sad_last_ref != INT_MAX && sad_bwd_ref != INT_MAX &&
-        sad_last_ref < zero_sad_safe_lmt_thresh &&
+    if (sad_fwd_ref != INT_MAX && sad_bwd_ref != INT_MAX &&
+        sad_fwd_ref < zero_sad_safe_lmt_thresh &&
         sad_bwd_ref < zero_sad_safe_lmt_thresh)
       enable_ref_frame_pruning = true;
 
     if (enable_ref_frame_pruning) {
       for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
-        if ((rf_idx + 1) == LAST_FRAME || (rf_idx + 1) == BWDREF_FRAME)
-          continue;
+        if (is_nearest_ref_frame(pme_data, rf_idx)) continue;
         (*pme_sb_stats)[rf_idx].prune_ref = true;
       }
     }
@@ -1537,7 +1543,6 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
 
   for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
     PmeSbStats *const this_sb_stats = &(*pme_sb_stats)[rf_idx];
-    const MV_REFERENCE_FRAME ref_frame = rf_idx + LAST_FRAME;
 
     // Reset before any skip, so that skipped references hold no stale stats.
     int sad16x16_arr[16][8];
@@ -1546,9 +1551,10 @@ static void post_pyramid_me(AV1_COMP *const cpi, ImagePyramid *cur_pyr,
     if (ref_pyr[rf_idx] == NULL) continue;
     if (this_sb_stats->prune_ref) continue;
 
-    // Prune references whose SAD is much worse than the best reference.
-    if (prune_ref_sad_thresh != INT_MAX && ref_frame != LAST_FRAME &&
-        ref_frame != BWDREF_FRAME) {
+    // Prune references whose SAD is much worse than the best reference, except
+    // the nearest forward and backward reference frames.
+    if (prune_ref_sad_thresh != INT_MAX &&
+        !is_nearest_ref_frame(pme_data, rf_idx)) {
       if ((int64_t)(this_sb_stats->best_pme_stats.cost - best_pme_cost) * 100 >
           (int64_t)prune_ref_sad_thresh * best_pme_cost) {
         this_sb_stats->prune_ref = true;
@@ -2156,8 +2162,37 @@ static void init_pyramids_for_pme(AV1_COMP *cpi,
   }
 }
 
+// Sets the nearest forward (past) and backward (future) reference frames of the
+// frame being processed, by display order distance, among its reference frames
+// that are searched.
+static void set_nearest_refs_for_pme(PmeParams *pme_data,
+                                     uint32_t cur_disp_order_idx) {
+  int min_fwd_dist = INT_MAX;
+  int min_bwd_dist = INT_MAX;
+  pme_data->nearest_fwd_ref_idx = INVALID_IDX;
+  pme_data->nearest_bwd_ref_idx = INVALID_IDX;
+  for (int rf_idx = 0; rf_idx < INTER_REFS_PER_FRAME; ++rf_idx) {
+    if (pme_data->ref_src_pyr[rf_idx] == NULL) continue;
+    const int dist = av1_encoder_get_relative_dist(
+        pme_data->ref_disp_order_idx[rf_idx], cur_disp_order_idx);
+    // Nearest forward reference frame.
+    if (dist < 0 && -dist < min_fwd_dist) {
+      pme_data->nearest_fwd_ref_idx = rf_idx;
+      min_fwd_dist = -dist;
+    }
+    // Nearest backward reference frame.
+    if (dist > 0 && dist < min_bwd_dist) {
+      pme_data->nearest_bwd_ref_idx = rf_idx;
+      min_bwd_dist = dist;
+    }
+  }
+  assert(pme_data->nearest_fwd_ref_idx != INVALID_IDX ||
+       pme_data->nearest_bwd_ref_idx != INVALID_IDX);
+}
+
 // Sets up the frame being processed: its reference frames, without the pruned
-// ones, and the SAD multiplier of the MV rate. Returns its q index.
+// ones, the nearest forward and backward ones among them, and the SAD
+// multiplier of the MV rate. Returns its q index.
 static int init_frame_for_pme(AV1_COMP *cpi, int frame_idx) {
   const GF_GROUP *const gf_group = &cpi->ppi->gf_group;
   PmeParams *const pme_data = &cpi->ppi->pme_data;
@@ -2200,6 +2235,7 @@ static int init_frame_for_pme(AV1_COMP *cpi, int frame_idx) {
         pme_data->ref_src_pyr[idx] = NULL;
     }
   }
+  set_nearest_refs_for_pme(pme_data, frame_stats->display_index);
 
   // Q index of the frame.
   int base_qindex = pme_data->pframe_qindex;

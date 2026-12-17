@@ -1301,10 +1301,8 @@ static void set_good_speed_features_framesize_independent(
     sf->pme_sf.lvl1_search_window_w = 8;
     sf->pme_sf.lvl1_search_window_h = 3;
     sf->pme_sf.lvl2_qp_based_window_scaling = true;
-    sf->pme_sf.post_search_window = (SearchWindowCfg){ 84, 224, 84, 224 };
+    sf->pme_sf.post_search_window = (SearchWindowCfg){ 24, 88, 24, 88 };
     sf->pme_sf.post_qp_based_window_scaling = true;
-    sf->pme_sf.post_prune_ref_sad_thresh[0] = 80;
-    sf->pme_sf.post_prune_ref_sad_thresh[1] = 5;
     sf->pme_sf.post_mv_based_search_win = false;
     sf->pme_sf.post_search_win_thresh = 0;
     sf->pme_sf.post_is_nearest_ref = false;
@@ -1382,10 +1380,6 @@ static void set_good_speed_features_framesize_independent(
 
   if (speed >= 2) {
     sf->hl_sf.recode_loop = ALLOW_RECODE_KFARFGF;
-
-#if CONFIG_PYRAMID_ME
-    sf->pme_sf.post_search_window = (SearchWindowCfg){ 24, 88, 24, 88 };
-#endif  // CONFIG_PYRAMID_ME
 
     sf->part_sf.simple_motion_search_prune_agg =
         allow_screen_content_tools ? NO_PRUNING : SIMPLE_AGG_LVL2;
