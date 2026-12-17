@@ -664,6 +664,11 @@ typedef struct PYRAMID_ME_SPEED_FEATURES {
   // pruned, for frames at layer depth 0 or 1 ([0]) and other frames ([1]).
   // INT_MAX disables the pruning.
   int post_prune_ref_sad_thresh[2];
+  // Search window of the references pruned by post_prune_ref_sad_thresh,
+  // around their best MV, to still get the SADs of their blocks at a small
+  // cost. A width of 0 disables their search: they then have no stats.
+  int post_pruned_ref_search_window_w;
+  int post_pruned_ref_search_window_h;
   // Adjust the search window with the 8x8 SAD variance.
   int post_var_8x8_enable;
   // 8x8 SAD variance thresholds of post_var_8x8_enable. The search window is
@@ -1147,6 +1152,19 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // disabled for 0. An increasing value indicates more aggressive pruning
   // threshold.
   int prune_single_ref;
+
+  // Prune the single reference NEWMV mode of a block for the reference frames
+  // pruned by the pyramid motion estimation, when their SAD for that block
+  // confirms it: the pyramid motion estimation prunes a reference frame for a
+  // whole 64x64 block, so its SAD for the block itself, from the small search
+  // window of the pruned reference frames, is compared with the best SAD of
+  // the reference frames that are not pruned. The compound modes with a NEWMV
+  // of such a reference frame are then not searched either, as they reuse the
+  // motion vector of the single reference NEWMV mode.
+  // 0: no pruning
+  // 1: prune in the leaf frames
+  // 2: prune in all the frames
+  int prune_newmv_using_pme;
 
   // Prune compound reference frames
   // 0 no pruning

@@ -135,7 +135,10 @@ typedef struct {
   MvStats best_pme_stats;
   // SAD of the 64x64 block at MV 0.
   int zero_mv_sad;
-  // Whether the reference frame is pruned for this block.
+  // Whether the reference frame is pruned for this block. A reference frame
+  // pruned by the post pyramid ME has the post_pme_stats_* above only if the
+  // speed feature post_pruned_ref_search_window_w is set: they are then the
+  // ones of that small search window.
   bool prune_ref;
 } PmeSbStats;
 
@@ -312,6 +315,19 @@ void av1_compute_prev_gop_arf_pyramid(struct AV1_COMP *cpi);
 int_mv av1_get_pme_mv(const PmeParams *const pme_data,
                       const AV1_COMMON *const cm, int *cost, int frame_idx,
                       int rf_idx, int mi_row, int mi_col, BLOCK_SIZE bsize);
+
+// Returns the SAD of the post pyramid ME of the reference frame rf_idx +
+// LAST_FRAME for a block of any size: the sum of the SADs of the square blocks
+// of its smaller dimension (8x8 to 64x64) that cover it. Returns INT_MAX if
+// the reference frame has no post pyramid ME stats for the block.
+// *is_pruned is set if the reference frame is pruned for any of the 64x64
+// blocks the block covers: the SAD is then the one of the small search window
+// of the pruned reference frames, so it is an upper bound of the SAD the full
+// search window would give.
+int av1_get_pme_block_sad(const PmeParams *const pme_data,
+                          const AV1_COMMON *const cm, int frame_idx, int rf_idx,
+                          int mi_row, int mi_col, BLOCK_SIZE bsize,
+                          bool *is_pruned);
 
 // Gets the best PME stats of a 64x64 block of given frame and 64x64 block
 // coordinates.
